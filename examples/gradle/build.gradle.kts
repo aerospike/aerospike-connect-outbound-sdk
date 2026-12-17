@@ -41,7 +41,7 @@ dependencies {
     // Aerospike outbound SDK.
     compileOnly("com.aerospike:aerospike-connect-outbound-sdk:3.0.3")
     compileOnly(
-        "com.aerospike:aerospike-connect-elasticsearch-outbound-sdk:3.0.3"
+        "com.aerospike:aerospike-connect-elasticsearch-outbound-sdk:3.0.4"
     )
 
     // Logging.
