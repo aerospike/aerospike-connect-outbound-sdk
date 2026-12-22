@@ -61,6 +61,11 @@ public enum ParticleType {
      */
     JAVA_BLOB(7),
     /**
+     * Vector type. A fixed length array of 16-bit float, 32-bit integer, 32-bit
+     * float or 64-bit float elements.
+     */
+    VECTOR(16),
+    /**
      * Boolean type. Added in Aerospike server 5.6.
      */
     BOOLEAN(17),
