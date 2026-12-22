@@ -64,6 +64,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       annotate-tag: ${{ steps.version.outputs.annotate-tag }}
       maven-version: ${{ steps.version.outputs.maven-version }}
+      outbound-version: ${{ steps.version.outputs.outbound-version }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -158,14 +159,56 @@ jobs:
             echo "GA matches highest QE tag ${highest_tag} at $certified"
           fi
 
+          # The Elasticsearch SDK depends on the outbound SDK. With the project
+          # dependency, its POM names the version of the outbound module in this
+          # build, so use one that is released from the same outbound code: the
+          # highest -N for a -N build, or the GA version for a GA build.
+          outbound_artifact=aerospike-connect-outbound-sdk
+          outbound_logical="$(grep '^version=' outbound-sdk/gradle.properties | cut -d= -f2)"
+          if [[ "$artifact" == "$outbound_artifact" ]]; then
+            outbound_version="$release_version"
+          elif ! grep -qF "project(\":$outbound_artifact\")" elasticsearch-outbound-sdk/build.gradle.kts; then
+            # Pinned to a published version; the outbound module is not used.
+            outbound_version="$outbound_logical"
+          else
+            outbound_version=""
+            if [[ "$kind" == ga ]]; then
+              candidates="$(git tag -l "$outbound_artifact-$outbound_logical")"
+            else
+              candidates="$(git tag -l "$outbound_artifact-$outbound_logical-*" --sort=-v:refname)"
+            fi
+            while IFS= read -r tag; do
+              if [[ ! "$tag" =~ ^${outbound_artifact}-([0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?)$ ]]; then
+                continue
+              fi
+              if git diff --quiet "refs/tags/$tag" "$current" -- outbound-sdk gradle/libs.versions.toml; then
+                outbound_version="${BASH_REMATCH[1]}"
+                break
+              fi
+              echo "Ignoring $tag: the outbound SDK has changed since"
+            done <<< "$candidates"
+            if [[ -z "$outbound_version" ]]; then
+              if [[ "$kind" == ga ]]; then
+                echo "No $outbound_artifact-$outbound_logical tag with the outbound SDK code of this commit." >&2
+                echo "Release the outbound SDK first, or pin a published version in elasticsearch-outbound-sdk/build.gradle.kts." >&2
+              else
+                echo "No $outbound_artifact-$outbound_logical-N tag with the outbound SDK code of this commit." >&2
+                echo "Tag and build the outbound SDK first." >&2
+              fi
+              exit 1
+            fi
+          fi
+
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
           echo "module-dir=$module_dir" >> "$GITHUB_OUTPUT"
           echo "version=$release_version" >> "$GITHUB_OUTPUT"
           echo "annotate-tag=$logical_version" >> "$GITHUB_OUTPUT"
           echo "maven-version=$release_version" >> "$GITHUB_OUTPUT"
+          echo "outbound-version=$outbound_version" >> "$GITHUB_OUTPUT"
           echo "Artifact: $artifact ($kind)"
           echo "Release version: $release_version"
           echo "Annotation tag: $logical_version"
+          echo "Outbound SDK module version: $outbound_version"
 
   build-sign-deploy:
     name: Build, sign, and deploy
@@ -182,7 +225,7 @@ jobs:
       jar-group-id: com.aerospike
       setup-java: true
       java-cache: gradle
-      build-env: ARTIFACT=${{ needs.release-metadata.outputs.artifact }};MODULE_DIR=${{ needs.release-metadata.outputs.module-dir }};MAVEN_VERSION=${{ needs.release-metadata.outputs.maven-version }};LOGICAL_VERSION=${{ needs.release-metadata.outputs.annotate-tag }};SNYK_TOKENS=unused
+      build-env: ARTIFACT=${{ needs.release-metadata.outputs.artifact }};MODULE_DIR=${{ needs.release-metadata.outputs.module-dir }};MAVEN_VERSION=${{ needs.release-metadata.outputs.maven-version }};LOGICAL_VERSION=${{ needs.release-metadata.outputs.annotate-tag }};OUTBOUND_VERSION=${{ needs.release-metadata.outputs.outbound-version }};SNYK_TOKENS=unused
       build-script: |
         set -euo pipefail
         gradle_version=$(grep '^version=' "$MODULE_DIR/gradle.properties" | cut -d= -f2)
@@ -191,7 +234,8 @@ jobs:
           exit 1
         fi
         ./gradlew --no-daemon \
-          -Pversion="$MAVEN_VERSION" \
+          -Paerospike-connect-outbound-sdk.version="$OUTBOUND_VERSION" \
+          -P"$ARTIFACT.version=$MAVEN_VERSION" \
           ":$ARTIFACT:clean" \
           ":$ARTIFACT:build" \
           ":$ARTIFACT:sourcesJar" \

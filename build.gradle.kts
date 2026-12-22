@@ -73,6 +73,12 @@ subprojects {
 
     group = "com.aerospike"
 
+    // The release workflow sets each module's version on its own, for example
+    // -Paerospike-connect-outbound-sdk.version=3.0.2-1. A plain -Pversion would
+    // apply to every module, so the Elasticsearch SDK would depend on an
+    // outbound SDK with the Elasticsearch SDK's version.
+    findProperty("$name.version")?.let { version = it }
+
     setupJavaBuild()
     setupPublishingTasks()
     setupVulnerabilityScanning()

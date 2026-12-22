@@ -25,6 +25,12 @@ N. Do not rewrite `main`.
 Elasticsearch uses the same `X.Y.Z-N` / `X.Y.Z` suffix on its own prefix, and
 its own bundle, even when the numeric line differs from the outbound SDK.
 
+When the Elasticsearch SDK uses the outbound SDK project dependency, its POM
+needs an outbound SDK version that exists. The build uses the highest outbound
+`-N` tag (for a `-N` build) or the outbound GA tag (for a GA build) whose
+`outbound-sdk/` and `gradle/libs.versions.toml` match the commit being built,
+and fails if there is none. Tag the outbound SDK first.
+
 A `-N` tag may be pushed from any branch, so a dev can get a DEV bundle without
 touching `main`. Pick an unused N yourself
 (`git tag aerospike-connect-outbound-sdk-3.0.2-3 && git push origin aerospike-connect-outbound-sdk-3.0.2-3`).
