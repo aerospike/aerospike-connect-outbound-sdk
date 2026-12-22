@@ -1,0 +1,128 @@
+# Open a bot pull request that makes the Elasticsearch SDK use the outbound SDK
+# in this repository, when it is pinned to an outdated published version.
+#
+# A release pins the Elasticsearch SDK to the published outbound SDK. Changes
+# that land in the outbound SDK afterwards, such as Dependabot updates, do not
+# reach the Elasticsearch SDK until it goes back to the project dependency.
+#
+# The pinned version is outdated when outbound-sdk/ or the version catalog
+# differs from that version's release tag. Pinning a version right after
+# releasing it therefore does not open a pull request.
+#
+# TRIGGERS:
+#   push               to stage, when the outbound SDK or its versions change
+#   workflow_dispatch  manual run, also checks stage
+#
+# Requires "Allow GitHub Actions to create and approve pull requests" under
+# Settings > Actions > General.
+#
+name: Elasticsearch Project Dependency
+
+on:
+  push:
+    branches:
+      - stage
+    paths:
+      - outbound-sdk/**
+      - gradle/libs.versions.toml
+      - .github/workflows/elasticsearch-project-dependency.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: elasticsearch-project-dependency
+  cancel-in-progress: false
+
+env:
+  BASE: stage
+  BRANCH: bot/elasticsearch-project-dependency
+  BUILD_FILE: elasticsearch-outbound-sdk/build.gradle.kts
+
+jobs:
+  update:
+    name: Use the outbound SDK project dependency
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: write # start CI on the bot branch
+      contents: write # push the bot branch
+      pull-requests: write # open the pull request
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Check out stage
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Switch to the project dependency if the pinned version is outdated
+        id: switch
+        run: |
+          set -euo pipefail
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+          project='project(":aerospike-connect-outbound-sdk")'
+          if grep -qF "$project" "$BUILD_FILE"; then
+            echo "Already uses the project dependency."
+            exit 0
+          fi
+
+          pinned='"com\.aerospike:aerospike-connect-outbound-sdk:[^"]+"'
+          version="$(grep -oE "$pinned" "$BUILD_FILE" | cut -d: -f3 | tr -d '"' || true)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
+            echo "::error file=${BUILD_FILE}::Cannot find one outbound SDK version, found '${version}'."
+            exit 1
+          fi
+          tag="refs/tags/aerospike-connect-outbound-sdk-${version}"
+          if ! git rev-parse -q --verify "${tag}^{commit}" >/dev/null; then
+            echo "::error file=${BUILD_FILE}::No release tag for outbound SDK ${version}."
+            exit 1
+          fi
+          if git diff --quiet "$tag" HEAD -- outbound-sdk gradle/libs.versions.toml; then
+            echo "Outbound SDK is unchanged since ${version}; keeping the pinned version."
+            exit 0
+          fi
+
+          echo "Outbound SDK changed since ${version}:"
+          git --no-pager diff --stat "$tag" HEAD -- outbound-sdk gradle/libs.versions.toml
+          sed -i.bak -E "s/${pinned}/${project}/" "$BUILD_FILE"
+          rm "${BUILD_FILE}.bak"
+          grep -qF "api(${project})" "$BUILD_FILE"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Open pull request
+        if: steps.switch.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.switch.outputs.version }}
+        run: |
+          set -euo pipefail
+          open="$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json url --jq '.[].url')"
+          if [[ -n "$open" ]]; then
+            echo "Already open: $open"
+            exit 0
+          fi
+
+          title="Use the outbound SDK project dependency in the Elasticsearch SDK"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -m "$title" -- "$BUILD_FILE"
+          # Only this workflow writes to the branch, so replace a leftover one.
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          body="The outbound SDK on \`${BASE}\` has changed since ${VERSION}, the published version the Elasticsearch SDK is pinned to. This switches it to the project dependency, so it picks up those changes.
+
+          Pin the published version again after the next outbound SDK release, before releasing the Elasticsearch SDK.
+
+          Opened by the [${GITHUB_WORKFLOW}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) workflow."
+          gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "$body"
+
+          # Pushes and pull requests made with GITHUB_TOKEN do not start CI.
+          gh workflow run ci.yml --ref "$BRANCH"
