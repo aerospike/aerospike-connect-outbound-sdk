@@ -310,7 +310,7 @@ jobs:
             --tag="$ANNOTATE_TAG"
 
       - name: Promote to DEV
-        uses: aerospike/shared-workflows/.github/actions/promote-release-bundle@e70390d9ebb83dec81a97242688fde451225ab72 # main, includes shared-workflows#293
+        uses: aerospike/shared-workflows/.github/actions/promote-release-bundle@60998f4e064a9fc7ab8396ba1f96dcf7031567a0 # main, includes shared-workflows#293
         with:
           bundle-name: ${{ needs.release-metadata.outputs.artifact }}
           version: ${{ needs.release-metadata.outputs.version }}
